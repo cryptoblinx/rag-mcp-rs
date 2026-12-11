@@ -1,0 +1,33 @@
+# Example deployment profile for rag-mcp. Copy it, edit it, keep your real one private,
+# and point RAG_PERFIL at it. Unit names, forbidden units and notices are yours, not the tool's.
+
+# Closed list of partitions the agent may ask for.
+unidades: [docs, sales, support, legal, finance]
+# What the model sees next to "unidad:" when no ceiling is loaded (defaults to the list above).
+descripcion_unidades: "docs, sales, support, legal (public statutes) or finance"
+# No ceiling YAML may ever open these, even if someone edits it by hand.
+prohibidas: [finance]
+
+# First line of the tool description shown to the model.
+descripcion: "Busca en la base de conocimiento, en la partición de una unidad."
+# Notice returned with every answer; per-unit overrides below.
+aviso: "Lo marcado como desconocido no es un dato: no lo afirmes."
+avisos:
+  legal: "Fuente: texto legal público de carácter informativo. Cita la norma, el artículo y la fecha."
+
+# Sections or lines matching this regex are returned as "desconocido" (unknown), never as facts.
+marca_desconocido: 'TODO|\bUNKNOWN\b'
+
+# Postgres search functions (schema.function). See README for their signature.
+funcion_buscar: kb.search_documents
+funcion_buscar_con_techo: kb.search_documents_ceiling
+
+# Embeddings model alias on your gateway, and extra metadata sent with each embedding call.
+modelo_embedding: embeddings
+metadata:
+  agente: rag
+  tarea: rag.buscar
+
+# Server names reported in MCP initialize (without and with a ceiling).
+nombre: rag
+nombre_con_techo: rag-ceiling
