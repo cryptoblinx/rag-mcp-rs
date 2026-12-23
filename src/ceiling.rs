@@ -7,6 +7,9 @@ use serde_norway::Value;
 
 use crate::Profile;
 
+/// Any other key fails: a typo would silently leave the exclusions out.
+const KEYS: [&str; 4] = ["units", "exclude", "unidades", "excluir"];
+
 /// Allowed units and LIKE patterns (`path#section`) that are never returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ceiling {
@@ -36,6 +39,15 @@ impl Ceiling {
             .map_err(|e| anyhow!("unreadable ceiling ({shown}): {e}"))?;
         let data: Value = serde_norway::from_str(&text)
             .map_err(|e| anyhow!("unreadable ceiling ({shown}): {e}"))?;
+        if let Value::Mapping(map) = &data {
+            let known = |k: &Value| k.as_str().is_some_and(|name| KEYS.contains(&name));
+            if let Some(key) = map.keys().find(|k| !known(k)) {
+                return Err(anyhow!(
+                    "invalid ceiling ({shown}): unknown key {}",
+                    as_text(key)
+                ));
+            }
+        }
         let field = |new: &str, old: &str| match (data.get(new), data.get(old)) {
             (Some(_), Some(_)) => Err(anyhow!(
                 "invalid ceiling ({shown}): '{new}' and '{old}' are the same key"
@@ -121,6 +133,12 @@ mod tests {
     fn both_spellings_of_one_key_fail() {
         assert!(load("units: [docs]\nunidades: [sales]\n").is_err());
         assert!(load("units: [docs]\nexclude: []\nexcluir: ['a#%']\n").is_err());
+    }
+
+    #[test]
+    fn mistyped_key_fails() {
+        let error = load("units: [docs]\nexclud: ['a#%']\n").unwrap_err();
+        assert!(error.to_string().contains("unknown key exclud"));
     }
 
     #[test]
