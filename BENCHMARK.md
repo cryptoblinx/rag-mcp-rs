@@ -1,6 +1,6 @@
 # Benchmark: Python (FastMCP) vs Rust (`rag-mcp`)
 
-Same tool contract (`buscar`), same database, same questions. Measured 2026-12-11 on a Windows 11 PC (dev box), not in production.
+Same tool contract (`buscar`, the name of `search` in 0.1), same database, same questions. Measured 2026-12-11 on a Windows 11 PC (dev box), not in production.
 
 ## Results
 

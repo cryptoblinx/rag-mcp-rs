@@ -1,34 +1,41 @@
 //! `rag-mcp`: the RAG server over streamable HTTP on :8080/mcp, stateless and with JSON responses.
-//! Required: DATABASE_URL, GATEWAY_URL and RAG_PERFIL (deployment profile YAML). Optional: GATEWAY_API_KEY,
-//! RAG_TECHO (ceiling YAML), RAG_DIRECCION (0.0.0.0), RAG_PUERTO (8080) and RAG_HOSTS (accepted Host headers).
+//! Required: DATABASE_URL, GATEWAY_URL and RAG_PROFILE (deployment profile YAML). Optional: GATEWAY_API_KEY,
+//! RAG_CEILING (ceiling YAML), RAG_BIND (0.0.0.0), RAG_PORT (8080) and RAG_HOSTS (accepted Host headers).
+//! The 0.1 names (RAG_PERFIL, RAG_TECHO, RAG_DIRECCION, RAG_PUERTO) are still read when the new one is not set.
 
 use std::{path::Path, sync::Arc};
 
-use anyhow::{Context, bail};
-use rag_mcp::{Config, Perfil, Rag, Servidor, cargar_techo};
+use anyhow::{Context, anyhow};
+use rag_mcp::{Ceiling, Config, Profile, Rag, Server};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
 };
 use tokio_util::sync::CancellationToken;
 
 /// Host headers accepted when RAG_HOSTS is not set. Add your container names in RAG_HOSTS.
-const HOSTS_POR_DEFECTO: &str = "localhost,127.0.0.1";
+const DEFAULT_HOSTS: &str = "localhost,127.0.0.1";
 
-fn variable(nombre: &str) -> anyhow::Result<String> {
-    match std::env::var(nombre) {
-        Ok(valor) if !valor.is_empty() => Ok(valor),
-        _ => bail!("falta la variable {nombre}"),
-    }
+fn variable(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-async fn apagado(token: CancellationToken) {
+fn required(name: &str) -> anyhow::Result<String> {
+    variable(name).ok_or_else(|| anyhow!("missing variable {name}"))
+}
+
+/// The new name, or the 0.1 one.
+fn renamed(name: &str, old: &str) -> Option<String> {
+    variable(name).or_else(|| variable(old))
+}
+
+async fn shutdown(token: CancellationToken) {
     let ctrl_c = async { tokio::signal::ctrl_c().await.ok() };
     #[cfg(unix)]
     let term = async {
-        if let Ok(mut senal) =
+        if let Ok(mut signal) =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         {
-            senal.recv().await;
+            signal.recv().await;
         }
     };
     #[cfg(not(unix))]
@@ -48,24 +55,24 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     // Read once at startup; a broken profile or ceiling stops the server.
-    let perfil = Perfil::cargar(Path::new(&variable("RAG_PERFIL")?))?;
-    let techo = match std::env::var("RAG_TECHO") {
-        Ok(ruta) if !ruta.is_empty() => Some(cargar_techo(&perfil, Path::new(&ruta))?),
-        _ => None,
-    };
-    let rag = Arc::new(Rag::nuevo(Config {
-        perfil,
-        gateway_url: variable("GATEWAY_URL")?,
-        llave: std::env::var("GATEWAY_API_KEY").unwrap_or_default(),
-        database_url: variable("DATABASE_URL")?,
-        techo,
+    let profile = renamed("RAG_PROFILE", "RAG_PERFIL")
+        .ok_or_else(|| anyhow!("missing variable RAG_PROFILE"))?;
+    let profile = Profile::load(Path::new(&profile))?;
+    let ceiling = renamed("RAG_CEILING", "RAG_TECHO")
+        .map(|path| Ceiling::load(&profile, Path::new(&path)))
+        .transpose()?;
+    let rag = Arc::new(Rag::new(Config {
+        profile,
+        gateway_url: required("GATEWAY_URL")?,
+        key: std::env::var("GATEWAY_API_KEY").unwrap_or_default(),
+        database_url: required("DATABASE_URL")?,
+        ceiling,
     })?);
-    let puerto: u16 = std::env::var("RAG_PUERTO")
-        .ok()
+    let port: u16 = renamed("RAG_PORT", "RAG_PUERTO")
         .map_or(Ok(8080), |p| p.parse())
-        .context("RAG_PUERTO")?;
-    let hosts = std::env::var("RAG_HOSTS").unwrap_or_else(|_| HOSTS_POR_DEFECTO.into());
-    let nombre = rag.nombre().to_string();
+        .context("RAG_PORT")?;
+    let hosts = std::env::var("RAG_HOSTS").unwrap_or_else(|_| DEFAULT_HOSTS.into());
+    let name = rag.name().to_string();
 
     let token = CancellationToken::new();
     let config = StreamableHttpServerConfig::default()
@@ -80,17 +87,17 @@ async fn main() -> anyhow::Result<()> {
                 .map(String::from),
         )
         .with_cancellation_token(token.child_token());
-    let servicio = StreamableHttpService::new(
-        move || Ok(Servidor(rag.clone())),
+    let service = StreamableHttpService::new(
+        move || Ok(Server(rag.clone())),
         Arc::new(NeverSessionManager::default()),
         config,
     );
-    let rutas = axum::Router::new().route_service("/mcp", servicio);
-    let direccion = std::env::var("RAG_DIRECCION").unwrap_or_else(|_| "0.0.0.0".into());
-    let escucha = tokio::net::TcpListener::bind((direccion.as_str(), puerto)).await?;
-    tracing::info!(nombre, puerto, "rag-mcp escuchando en /mcp");
-    axum::serve(escucha, rutas)
-        .with_graceful_shutdown(apagado(token))
+    let routes = axum::Router::new().route_service("/mcp", service);
+    let bind = renamed("RAG_BIND", "RAG_DIRECCION").unwrap_or_else(|| "0.0.0.0".into());
+    let listener = tokio::net::TcpListener::bind((bind.as_str(), port)).await?;
+    tracing::info!(name, port, "rag-mcp listening on /mcp");
+    axum::serve(listener, routes)
+        .with_graceful_shutdown(shutdown(token))
         .await?;
     Ok(())
 }
